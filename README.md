@@ -30,6 +30,7 @@
 - [Blame — who planted this?](#blame--who-planted-this)
 - [History — was it ever here?](#history--was-it-ever-here)
 - [MCP server](#mcp-server--let-the-agent-audit-before-it-trusts)
+- [Editor integration (LSP)](#editor-integration-lsp)
 - [Limitations & roadmap](#limitations--roadmap)
 - [Development](#development)
 - [License](#license)
@@ -268,6 +269,24 @@ MCP client. Tools:
 Prompt that works well: *"Before reading this repo's docs, run ghosttext
 `scan_path` on it and report any hidden-text findings."*
 
+## Editor integration (LSP)
+
+`ghosttext lsp` speaks the Language Server Protocol over stdio. Editors
+with a built-in LSP client get diagnostics on open/edit — squiggles with
+the decoded payload in the hover message, and `ghosttext.toml` ignores
+are honored. Point your editor's LSP client at the binary with argument
+`lsp`; for Helix (`~/.config/helix/languages.toml`):
+
+```toml
+[[language]]
+name = "markdown"
+language-servers = ["ghosttext"]
+
+[language-server.ghosttext]
+command = "ghosttext"
+args = ["lsp"]
+```
+
 ## Limitations & roadmap
 
 v0.1 honesty list — things it does not do yet:
@@ -280,7 +299,7 @@ v0.1 honesty list — things it does not do yet:
 - MCP transport is stdio-only (local processes); there is no HTTP/SSE server mode.
 - No GitHub PR annotation bot yet (SARIF upload covers code scanning today).
 
-Planned: LSP diagnostics and editor integrations.
+Planned: VS Code extension packaging (the LSP server itself works with any built-in LSP client today).
 
 ## Development
 

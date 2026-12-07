@@ -1,4 +1,5 @@
 mod json;
+mod lsp;
 mod mcp;
 mod scanner;
 
@@ -60,6 +61,7 @@ fn run(args: &[String]) -> i32 {
         Some("mcp") => mcp::serve(),
         Some("blame") => cmd_blame(&args[1..]),
         Some("history") => cmd_history(&args[1..]),
+        Some("lsp") => lsp::serve(),
         Some(other) => {
             eprintln!("ghosttext: unknown command {other:?}\n");
             print_help();
@@ -84,6 +86,7 @@ USAGE:
     ghosttext mcp                       MCP server over stdio (for Claude Code, Cursor, …)
     ghosttext blame [PATH]              Who introduced each hidden-text line (git blame)
     ghosttext history [PATH]            Hidden text anywhere in git history, even if removed from HEAD
+    ghosttext lsp                       LSP server over stdio (editor diagnostics)
     ghosttext --version
 
 SCAN OPTIONS:
@@ -438,7 +441,7 @@ pub(crate) fn load_config_file(path: &Path) -> Option<GhostConfig> {
     parse_config_str(&text)
 }
 
-pub(crate) fn discover_config(root: &Path) -> Option<GhostConfig> {
+pub(crate) fn discover_config_at(root: &Path) -> Option<(PathBuf, GhostConfig)> {
     let start: PathBuf = if root.is_dir() {
         root.to_path_buf()
     } else {
@@ -449,13 +452,18 @@ pub(crate) fn discover_config(root: &Path) -> Option<GhostConfig> {
     for anc in start.ancestors() {
         let candidate = anc.join("ghosttext.toml");
         if candidate.is_file() {
-            return load_config_file(&candidate);
+            let cfg = load_config_file(&candidate)?;
+            return Some((anc.to_path_buf(), cfg));
         }
         if anc.join(".git").exists() {
             break;
         }
     }
     None
+}
+
+pub(crate) fn discover_config(root: &Path) -> Option<GhostConfig> {
+    discover_config_at(root).map(|(_, cfg)| cfg)
 }
 
 fn config_path_matches(pattern: &str, display: &str) -> bool {
