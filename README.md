@@ -27,6 +27,7 @@
 - [What it detects](#what-it-detects)
 - [The dual-read view](#the-dual-read-view)
 - [Blame — who planted this?](#blame--who-planted-this)
+- [History — was it ever here?](#history--was-it-ever-here)
 - [MCP server](#mcp-server--let-the-agent-audit-before-it-trusts)
 - [Limitations & roadmap](#limitations--roadmap)
 - [Development](#development)
@@ -128,6 +129,7 @@ $ ghosttext show README.md               # dual-read view of one file
 $ ghosttext demo                         # try it on a generated example
 $ ghosttext mcp                          # MCP server over stdio (Claude Code, Cursor, …)
 $ ghosttext blame .                      # who introduced each hidden-text line (git blame)
+$ ghosttext history .                    # hidden text anywhere in git history, even if removed from HEAD
 ```
 
 Exit codes: `0` clean (or below threshold) · `1` findings at/above `--fail-on`
@@ -194,6 +196,24 @@ README.md:9:16 [CRITICAL] tag-ascii-smuggling
 `--json` adds full author/email/date/summary per finding. Lines modified in
 the working tree but not yet in `HEAD` are reported as uncommitted.
 
+## History — was it ever here?
+
+`blame` attributes lines in the current `HEAD`. `ghosttext history` goes
+further: it scans the files changed by recent commits (100 by default,
+`--max-commits N` to tune) and reports hidden text by the commit that
+**first** introduced it — including payloads later removed from the tree,
+which a HEAD-only scan can never see:
+
+```console
+$ ghosttext history .
+examples/vibe-app/README.md:9:16 [CRITICAL] tag-ascii-smuggling
+    first seen in 75fb862 by BananovoeDerevo on 2026-12-07
+    commit: Initial release: GhostText hidden-text scanner for AI agents
+```
+
+Findings are deduplicated by rule + file + evidence, so a payload that
+survives many commits is reported once, at its introduction.
+
 ## MCP server — let the agent audit before it trusts
 
 `ghosttext mcp` speaks the Model Context Protocol over stdio (zero
@@ -217,6 +237,7 @@ MCP client. Tools:
 | `scan_text` | Scan a snippet in memory (no filesystem access) |
 | `dual_read` | Render a file as the agent received it: invisible chars as `[TOKENS]`, plus decoded payloads |
 | `blame_path` | Scan inside a git repo and attribute each finding to the commit that introduced its line |
+| `history_path` | Scan recent git history for hidden text — including payloads already removed from HEAD — attributed to the commit that first introduced them |
 
 Prompt that works well: *"Before reading this repo's docs, run ghosttext
 `scan_path` on it and report any hidden-text findings."*

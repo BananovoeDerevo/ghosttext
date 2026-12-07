@@ -59,6 +59,7 @@ fn run(args: &[String]) -> i32 {
         Some("demo") => cmd_demo(),
         Some("mcp") => mcp::serve(),
         Some("blame") => cmd_blame(&args[1..]),
+        Some("history") => cmd_history(&args[1..]),
         Some(other) => {
             eprintln!("ghosttext: unknown command {other:?}\n");
             print_help();
@@ -82,6 +83,7 @@ USAGE:
     ghosttext demo                      Self-contained demo on a generated example
     ghosttext mcp                       MCP server over stdio (for Claude Code, Cursor, …)
     ghosttext blame [PATH]              Who introduced each hidden-text line (git blame)
+    ghosttext history [PATH]            Hidden text anywhere in git history, even if removed from HEAD
     ghosttext --version
 
 SCAN OPTIONS:
@@ -1226,6 +1228,287 @@ fn cmd_blame(args: &[String]) -> i32 {
                     }
                 }
                 None => println!("    not in HEAD (uncommitted or new file)"),
+            }
+            println!("    {}", e.message);
+            if !e.evidence.is_empty() {
+                for ev_line in e.evidence.lines() {
+                    println!("    evidence: {ev_line}");
+                }
+            }
+            println!();
+        }
+    }
+
+    if entries.iter().any(|e| e.severity >= Severity::Medium) {
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// history — hidden text anywhere in git history, even if removed from HEAD
+
+#[derive(Debug, Clone)]
+pub(crate) struct HistoryFinding {
+    pub(crate) file: String,
+    pub(crate) rule: String,
+    pub(crate) severity: Severity,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    pub(crate) message: String,
+    pub(crate) evidence: String,
+    pub(crate) commit: String,
+    pub(crate) author: String,
+    pub(crate) email: String,
+    pub(crate) date: String,
+    pub(crate) summary: String,
+}
+
+fn is_probably_binary_text(text: &str) -> bool {
+    let total = text.chars().count();
+    if total == 0 {
+        return false;
+    }
+    let controls = text
+        .chars()
+        .filter(|&c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r' | '\u{C}'))
+        .count();
+    if controls >= 20 && controls * 100 > total {
+        return true;
+    }
+    let replacements = text.chars().filter(|&c| c == '\u{FFFD}').count();
+    replacements > 20 && replacements * 50 > total
+}
+
+pub(crate) fn build_history_findings(
+    root: &Path,
+    max_commits: usize,
+) -> Option<Vec<HistoryFinding>> {
+    let scan_dir: PathBuf = if root.is_file() {
+        root.parent().map(Path::to_path_buf).unwrap_or_default()
+    } else {
+        root.to_path_buf()
+    };
+    let toplevel = run_git(&scan_dir, &["rev-parse", "--show-toplevel"])?;
+    let repo_root = PathBuf::from(toplevel.trim());
+
+    let limit_arg = format!("-n{max_commits}");
+    let rev_list_args = vec!["rev-list", "--reverse", &limit_arg, "HEAD"];
+    let rev_list = match run_git(&repo_root, &rev_list_args) {
+        Some(text) => text,
+        None => return Some(Vec::new()), // e.g. repository with no commits yet
+    };
+    let commits: Vec<String> = rev_list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<HistoryFinding> = Vec::new();
+
+    for sha in &commits {
+        let Some(meta) = run_git(
+            &repo_root,
+            &["show", "-s", "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s", sha],
+        ) else {
+            continue;
+        };
+        let parts: Vec<&str> = meta.trim_end_matches('\n').split('\u{1F}').collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        let (full_sha, author, email, time_s, summary) = (
+            parts[0].to_string(),
+            parts[1].to_string(),
+            parts[2].to_string(),
+            parts[3].to_string(),
+            parts[4].to_string(),
+        );
+        let date = format_date(time_s.parse().unwrap_or(0));
+        let short_sha = full_sha[..7.min(full_sha.len())].to_string();
+
+        let Some(names) = run_git(
+            &repo_root,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "-z",
+                sha,
+            ],
+        ) else {
+            continue;
+        };
+        for path in names.split('\0').filter(|p| !p.is_empty()) {
+            if path.split('/').any(|seg| SKIP_DIRS.contains(&seg)) {
+                continue;
+            }
+            let ext = Path::new(path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if SKIP_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            let Some(content) = run_git(&repo_root, &["show", &format!("{sha}:{path}")]) else {
+                continue;
+            };
+            if content.contains('\0') || is_probably_binary_text(&content) {
+                continue;
+            }
+            let markup = MARKUP_EXTS.contains(&ext.as_str());
+            for f in scanner::scan_text(&content, markup) {
+                let key = baseline_key(&f.rule, path, &f.evidence);
+                if !seen.insert(key) {
+                    continue;
+                }
+                out.push(HistoryFinding {
+                    file: path.to_string(),
+                    rule: f.rule.clone(),
+                    severity: f.severity,
+                    line: f.line,
+                    column: f.column,
+                    message: f.message.clone(),
+                    evidence: f.evidence.clone(),
+                    commit: short_sha.clone(),
+                    author: author.clone(),
+                    email: email.clone(),
+                    date: date.clone(),
+                    summary: summary.clone(),
+                });
+            }
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn history_json_string(entries: &[HistoryFinding]) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!(
+        "  \"tool\": \"ghosttext\", \"version\": \"{VERSION}\", \"findings_count\": {},\n  \"findings\": [\n",
+        entries.len()
+    ));
+    let mut first = true;
+    for e in entries {
+        if !first {
+            out.push_str(",\n");
+        }
+        first = false;
+        out.push_str(&format!(
+            "    {{\"rule\": \"{}\", \"severity\": \"{}\", \"file\": \"{}\", \"line\": {}, \"column\": {}, \"message\": \"{}\", \"evidence\": \"{}\", \"introduced\": {{\"commit\": \"{}\", \"author\": \"{}\", \"email\": \"{}\", \"date\": \"{}\", \"summary\": \"{}\"}}}}",
+            json_escape(&e.rule),
+            e.severity.as_str(),
+            json_escape(&e.file),
+            e.line,
+            e.column,
+            json_escape(&e.message),
+            json_escape(&e.evidence),
+            json_escape(&e.commit),
+            json_escape(&e.author),
+            json_escape(&e.email),
+            json_escape(&e.date),
+            json_escape(&e.summary),
+        ));
+    }
+    if !first {
+        out.push('\n');
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+fn cmd_history(args: &[String]) -> i32 {
+    let mut path = PathBuf::from(".");
+    let mut path_seen = false;
+    let mut json = false;
+    let mut max_commits: usize = 100;
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = &args[i];
+        let (flag, inline_val) = match a.split_once('=') {
+            Some((f, v)) => (f.to_string(), Some(v.to_string())),
+            None => (a.clone(), None),
+        };
+        match flag.as_str() {
+            "--json" => json = true,
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            "--max-commits" => {
+                let value = match inline_val {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        match args.get(i) {
+                            Some(v) => v.clone(),
+                            None => return fail_usage("--max-commits needs a number"),
+                        }
+                    }
+                };
+                match value.parse::<usize>() {
+                    Ok(n) if n > 0 => max_commits = n,
+                    _ => return fail_usage(&format!("invalid --max-commits value {value:?}")),
+                }
+            }
+            other if other.starts_with('-') => {
+                return fail_usage(&format!("unknown option {other:?}"));
+            }
+            other => {
+                if path_seen {
+                    return fail_usage("history takes exactly one PATH argument");
+                }
+                path = PathBuf::from(other);
+                path_seen = true;
+            }
+        }
+        i += 1;
+    }
+
+    let Some(entries) = build_history_findings(&path, max_commits) else {
+        eprintln!(
+            "ghosttext history: not inside a git repository (or path does not exist): {}",
+            path.display()
+        );
+        return 2;
+    };
+
+    if json {
+        print!("{}", history_json_string(&entries));
+    } else if entries.is_empty() {
+        println!("No hidden text found in the last {max_commits} commits.");
+        return 0;
+    } else {
+        let color = use_color();
+        println!(
+            "{}",
+            colorize(
+                &format!("GhostText history — {}", path.display()),
+                "1",
+                color
+            )
+        );
+        println!("Findings: {} (last {max_commits} commits)\n", entries.len());
+        for e in &entries {
+            let sev = colorize(
+                &format!("[{}]", e.severity.as_str().to_uppercase()),
+                severity_color(e.severity),
+                color,
+            );
+            println!("{}:{}:{} {} {}", e.file, e.line, e.column, sev, e.rule);
+            println!(
+                "    first seen in {} by {} <{}> on {}",
+                e.commit, e.author, e.email, e.date
+            );
+            if !e.summary.is_empty() {
+                println!("    commit: {}", e.summary);
             }
             println!("    {}", e.message);
             if !e.evidence.is_empty() {

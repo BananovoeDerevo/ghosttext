@@ -305,6 +305,49 @@ fn tool_definitions() -> Vec<Json> {
                 ]),
             ),
         ]),
+        obj(vec![
+            ("name", s("history_path")),
+            (
+                "description",
+                s(
+                    "Scan git history (not just HEAD) for hidden text: finds payloads that \
+                     were committed and later removed, attributed to the commit that first \
+                     introduced them.",
+                ),
+            ),
+            (
+                "inputSchema",
+                obj(vec![
+                    ("type", s("object")),
+                    (
+                        "properties",
+                        obj(vec![
+                            (
+                                "path",
+                                obj(vec![
+                                    ("type", s("string")),
+                                    (
+                                        "description",
+                                        s("Path inside a git repository to scan through history"),
+                                    ),
+                                ]),
+                            ),
+                            (
+                                "max_commits",
+                                obj(vec![
+                                    ("type", s("integer")),
+                                    (
+                                        "description",
+                                        s("How many of the most recent commits to scan (default 100)"),
+                                    ),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    ("required", Json::Array(vec![s("path")])),
+                ]),
+            ),
+        ]),
     ]
 }
 
@@ -405,6 +448,23 @@ fn call_tool(params: Option<&Json>) -> Result<Json, (i64, String)> {
             let path = required_string(args, "path", "blame_path")?;
             match crate::build_blamed_findings(Path::new(&path)) {
                 Some(entries) => Ok(tool_ok(crate::blamed_json_string(&entries))),
+                None => Ok(tool_error(format!(
+                    "not inside a git repository (or path does not exist): {path}"
+                ))),
+            }
+        }
+        "history_path" => {
+            let path = required_string(args, "path", "history_path")?;
+            let max_commits = args
+                .get("max_commits")
+                .and_then(|v| match v {
+                    Json::Number(n) if *n > 0.0 => Some(*n as usize),
+                    _ => None,
+                })
+                .unwrap_or(100)
+                .min(1000);
+            match crate::build_history_findings(Path::new(&path), max_commits) {
+                Some(entries) => Ok(tool_ok(crate::history_json_string(&entries))),
                 None => Ok(tool_error(format!(
                     "not inside a git repository (or path does not exist): {path}"
                 ))),
