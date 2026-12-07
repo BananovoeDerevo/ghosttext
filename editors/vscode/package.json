@@ -2,7 +2,7 @@
   "name": "ghosttext",
   "displayName": "GhostText",
   "description": "Diagnostics for hidden text and prompt-injection patterns that AI agents see but you don't.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "BananovoeDerevo",
   "license": "MIT",
   "repository": {
