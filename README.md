@@ -15,7 +15,7 @@
 [![crates downloads](https://img.shields.io/crates/d/ghosttext)](https://crates.io/crates/ghosttext)
 [![GitHub stars](https://img.shields.io/github/stars/BananovoeDerevo/ghosttext?style=flat)](https://github.com/BananovoeDerevo/ghosttext/stargazers)
 
-![GhostText demo — scanning a seemingly innocent project and decoding four hidden instructions](demo-v3.gif)
+![GhostText demo — scanning a seemingly innocent project and decoding four hidden instructions](https://github.com/BananovoeDerevo/ghosttext/raw/main/demo-v4.gif)
 
 </div>
 

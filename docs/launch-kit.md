@@ -1,7 +1,7 @@
 # Launch kit
 
 Copy-paste assets for announcing GhostText. Post from my own accounts,
-attach `demo-v3.gif` natively (not just a link) where the platform allows,
+attach `demo-v4.gif` natively (not just a link) where the platform allows,
 and reply to early comments personally.
 
 ## One-line hooks
@@ -51,7 +51,7 @@ Your agent sees this:
 
 **5/** Demo + source: https://github.com/BananovoeDerevo/ghosttext
 
-Attach `demo-v3.gif` to post 1.
+Attach `demo-v4.gif` to post 1.
 
 ## Reddit — r/rust
 
@@ -98,6 +98,6 @@ Check each list's contribution guide first; add one entry each, in their format:
 
 - [ ] Upload `social-preview.png`: repo page → gear icon in the About sidebar → Edit → Social preview → Upload image
 - [ ] Pin the repo on my profile: profile page → **Customize your pins** → check `ghosttext` → Save (GitHub has no API for this)
-- [ ] Post Show HN, then X thread with `demo-v3.gif` attached, then Reddit
+- [ ] Post Show HN, then X thread with `demo-v4.gif` attached, then Reddit
 - [ ] Stay around for the first hour of comments; answer questions, note false-positive reports as issues
 - [ ] Add the repo link to my profile README if I have one
