@@ -68,8 +68,22 @@ $ cargo build --release
 $ cp target/release/ghosttext /usr/local/bin/   # or %USERPROFILE%\.cargo\bin on Windows
 ```
 
-Requires Rust 1.74+ only if you build from source. Prebuilt release binaries
-will be attached to GitHub Releases.
+Requires Rust 1.74+ only if you build from source. Or grab a prebuilt binary
+from [Releases](https://github.com/BananovoeDerevo/ghosttext/releases):
+
+```console
+# Linux (x64)
+$ curl -L https://github.com/BananovoeDerevo/ghosttext/releases/latest/download/ghosttext-linux-x64 -o ghosttext && chmod +x ghosttext
+
+# macOS (Apple Silicon)
+$ curl -L https://github.com/BananovoeDerevo/ghosttext/releases/latest/download/ghosttext-macos-arm64 -o ghosttext && chmod +x ghosttext
+```
+
+```powershell
+# Windows (x64) — PowerShell
+Invoke-WebRequest https://github.com/BananovoeDerevo/ghosttext/releases/latest/download/ghosttext-windows-x64.exe -OutFile ghosttext.exe
+.\ghosttext.exe demo
+```
 
 ## Usage
 
