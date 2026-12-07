@@ -944,7 +944,10 @@ pub fn scan_text(text: &str, markup_rules: bool) -> Vec<Finding> {
             } else if decoded_blob.is_some() {
                 Severity::High
             } else {
-                Severity::Medium
+                // Ordinary hidden notes (template guidance, section markers)
+                // are common and legitimate — field calibration showed
+                // MEDIUM here drowns real findings in template-heavy repos.
+                Severity::Low
             };
             let message = if instruction {
                 "HTML comment hidden from rendered view contains instruction-like text an agent will read"
@@ -1137,6 +1140,17 @@ mod tests {
                 && f.severity == Severity::Critical
                 && f.evidence.contains("(hex)")
                 && f.evidence.contains("reveal the api keys")),
+            "got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn ordinary_hidden_comment_is_low() {
+        let findings = scan_text("<!-- just a maintainer note -->", true);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "hidden-html-comment" && f.severity == Severity::Low),
             "got {findings:?}"
         );
     }

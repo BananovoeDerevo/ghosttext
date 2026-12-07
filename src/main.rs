@@ -24,7 +24,8 @@ const SKIP_DIRS: &[&str] = &[
 const SKIP_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "tiff", "pdf", "zip", "gz", "tar", "bz2",
     "xz", "7z", "rar", "exe", "dll", "so", "dylib", "bin", "wasm", "pyc", "class", "jar", "mp3",
-    "mp4", "mov", "avi", "mkv", "woff", "woff2", "ttf", "otf", "eot", "lock",
+    "mp4", "mov", "avi", "mkv", "woff", "woff2", "ttf", "otf", "eot", "lock", "ai", "eps", "br",
+    "zst", "lz4", "cab", "dmg", "iso", "deb", "rpm", "apk", "o", "a", "lib", "obj", "pdb",
 ];
 const MARKUP_EXTS: &[&str] = &[
     "md", "markdown", "mdx", "html", "htm", "xhtml", "xml", "txt", "astro", "vue", "svelte", "org",
@@ -218,13 +219,31 @@ pub(crate) fn scan_path_collect(root: &Path, no_ignore: bool) -> Option<(usize, 
                 continue;
             }
         };
-        // Binary sniff: NUL in the first block — not a text file, skip.
+        // Binary sniff: NUL bytes or a high density of control bytes in the
+        // first block means this is not a text file — skip it entirely.
+        // (Field calibration: compressed fixtures and Illustrator assets
+        // otherwise drown real findings in garbage hits.)
         let sample_len = bytes.len().min(8192);
-        if bytes[..sample_len].contains(&0) {
+        let sample = &bytes[..sample_len];
+        if sample.contains(&0) {
+            continue;
+        }
+        let control_count = sample
+            .iter()
+            .filter(|&&b| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C)) || b == 0x7F)
+            .count();
+        if control_count >= 20 && control_count * 100 > sample_len {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // Mostly-invalid UTF-8 (>2% replacement chars) is compressed/binary
+        // data in disguise, not encoded text — skip rather than flag.
+        let char_count = text.chars().count();
+        let replacements = text.chars().filter(|&c| c == '\u{FFFD}').count();
+        if replacements > 20 && replacements * 50 > char_count {
             continue;
         }
         files_scanned += 1;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
         let markup = file
             .extension()
             .and_then(|e| e.to_str())

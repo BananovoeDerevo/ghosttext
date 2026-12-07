@@ -130,7 +130,7 @@ assets required.
 | Rule | Severity | What it means |
 |---|---|---|
 | `tag-ascii-smuggling` | critical/high | Tag characters decode to hidden ASCII text — evidence shows the decoded payload |
-| `hidden-html-comment` | critical–medium | HTML comment invisible when rendered; critical if it (or its decoded Base64/Base32/hex payload) contains instruction-like text |
+| `hidden-html-comment` | critical–low | HTML comment invisible when rendered; critical if it (or its decoded Base64/Base32/hex payload) contains instruction-like text, low for ordinary hidden notes |
 | `bidi-controls` | high | Bidirectional controls reorder displayed vs. read text (Trojan Source) |
 | `terminal-escape` | high | ANSI escapes that manipulate the terminal of anyone viewing the file |
 | `lookalike-keyword` | high | Instruction keyword spelled with Cyrillic/Greek/fullwidth lookalikes |
