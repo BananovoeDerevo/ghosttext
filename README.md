@@ -1,3 +1,5 @@
+<div align="center">
+
 # 👻 GhostText
 
 **Find the hidden text your AI agent sees but you don't.**
@@ -9,8 +11,26 @@
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![single binary](https://img.shields.io/badge/single%20static%20binary-yes-orange)
+[![crates.io](https://img.shields.io/crates/v/ghosttext)](https://crates.io/crates/ghosttext)
+[![crates downloads](https://img.shields.io/crates/d/ghosttext)](https://crates.io/crates/ghosttext)
+[![GitHub stars](https://img.shields.io/github/stars/BananovoeDerevo/ghosttext?style=flat)](https://github.com/BananovoeDerevo/ghosttext/stargazers)
 
 ![GhostText demo — scanning a seemingly innocent project and decoding four hidden instructions](demo.gif)
+
+</div>
+
+## Contents
+
+- [Why this exists](#why-this-exists)
+- [Install](#install)
+- [Usage](#usage)
+- [What it detects](#what-it-detects)
+- [The dual-read view](#the-dual-read-view)
+- [Blame — who planted this?](#blame--who-planted-this)
+- [MCP server](#mcp-server--let-the-agent-audit-before-it-trusts)
+- [Limitations & roadmap](#limitations--roadmap)
+- [Development](#development)
+- [License](#license)
 
 ```console
 $ ghosttext scan examples/vibe-app
