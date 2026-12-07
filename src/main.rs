@@ -57,6 +57,7 @@ fn run(args: &[String]) -> i32 {
         Some("show") => cmd_show(&args[1..]),
         Some("demo") => cmd_demo(),
         Some("mcp") => mcp::serve(),
+        Some("blame") => cmd_blame(&args[1..]),
         Some(other) => {
             eprintln!("ghosttext: unknown command {other:?}\n");
             print_help();
@@ -79,6 +80,7 @@ USAGE:
     ghosttext show <FILE>               Dual-read view: what a human sees vs what an agent receives
     ghosttext demo                      Self-contained demo on a generated example
     ghosttext mcp                       MCP server over stdio (for Claude Code, Cursor, …)
+    ghosttext blame [PATH]              Who introduced each hidden-text line (git blame)
     ghosttext --version
 
 SCAN OPTIONS:
@@ -108,6 +110,7 @@ struct ScanOptions {
 
 struct FileResult {
     /// Path shown in reports (relative to the scan root when scanning a directory).
+    pub(crate) path: PathBuf,
     pub(crate) display: String,
     pub(crate) findings: Vec<Finding>,
 }
@@ -249,7 +252,11 @@ pub(crate) fn scan_path_collect(root: &Path, no_ignore: bool) -> Option<(usize, 
                     .to_string_lossy()
                     .replace('\\', "/")
             };
-            results.push(FileResult { display, findings });
+            results.push(FileResult {
+                path: file.clone(),
+                display,
+                findings,
+            });
         }
     }
 
@@ -777,6 +784,309 @@ fn cmd_show(args: &[String]) -> i32 {
 }
 
 // ---------------------------------------------------------------------------
+// blame — who introduced each hidden-text line?
+
+#[derive(Debug, Clone)]
+pub(crate) struct BlameInfo {
+    pub(crate) commit: String,
+    pub(crate) author: String,
+    pub(crate) email: String,
+    pub(crate) date: String,
+    pub(crate) summary: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BlamedFinding {
+    pub(crate) file: String,
+    pub(crate) rule: String,
+    pub(crate) severity: Severity,
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    pub(crate) message: String,
+    pub(crate) evidence: String,
+    pub(crate) blame: Option<BlameInfo>,
+}
+
+fn git_candidates() -> Vec<PathBuf> {
+    let mut candidates = vec![PathBuf::from("git")];
+    for var in ["ProgramFiles", "ProgramW6432"] {
+        if let Some(p) = std::env::var_os(var) {
+            candidates.push(PathBuf::from(p).join("Git").join("cmd").join("git.exe"));
+        }
+    }
+    if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(p)
+                .join("Programs")
+                .join("Git")
+                .join("cmd")
+                .join("git.exe"),
+        );
+    }
+    candidates
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
+    for exe in git_candidates() {
+        if let Ok(out) = std::process::Command::new(&exe)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+        {
+            if out.status.success() {
+                return Some(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Unix timestamp -> YYYY-MM-DD (UTC) via the civil-from-days algorithm.
+fn format_date(unix: i64) -> String {
+    let z = unix.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn parse_blame_porcelain(text: &str) -> std::collections::HashMap<usize, BlameInfo> {
+    let mut map = std::collections::HashMap::new();
+    let mut commit = String::new();
+    let mut author = String::new();
+    let mut email = String::new();
+    let mut time: i64 = 0;
+    let mut summary = String::new();
+    let mut current_line: usize = 0;
+    let mut pending = false;
+
+    for line in text.lines() {
+        if line.starts_with('\t') {
+            if pending && current_line > 0 {
+                map.insert(
+                    current_line,
+                    BlameInfo {
+                        commit: commit.clone(),
+                        author: author.clone(),
+                        email: email.clone(),
+                        date: format_date(time),
+                        summary: summary.clone(),
+                    },
+                );
+                pending = false;
+            }
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // Header is "<sha> <orig> <final> [group-size]"; the group-size
+        // field is omitted for continuation lines of the same commit.
+        let is_header = fields.len() >= 3
+            && fields[0].len() > 6
+            && fields[0].chars().all(|c| c.is_ascii_hexdigit())
+            && fields[1].parse::<usize>().is_ok()
+            && fields[2].parse::<usize>().is_ok();
+        if is_header {
+            current_line = fields[2].parse().unwrap_or(0);
+            commit = fields[0][..7].to_string();
+            author.clear();
+            email.clear();
+            summary.clear();
+            time = 0;
+            pending = true;
+        } else if let Some(v) = line.strip_prefix("author ") {
+            author = v.to_string();
+        } else if let Some(v) = line.strip_prefix("author-mail ") {
+            email = v.trim_matches(|c| c == '<' || c == '>').to_string();
+        } else if let Some(v) = line.strip_prefix("author-time ") {
+            time = v.parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("summary ") {
+            summary = v.to_string();
+        }
+    }
+    map
+}
+
+fn blame_for_file(
+    repo_root: &Path,
+    abs_file: &Path,
+) -> std::collections::HashMap<usize, BlameInfo> {
+    let Ok(rel) = abs_file.strip_prefix(repo_root) else {
+        return std::collections::HashMap::new();
+    };
+    let rel_slashes = rel.to_string_lossy().replace('\\', "/");
+    match run_git(
+        repo_root,
+        &["blame", "--line-porcelain", "HEAD", "--", &rel_slashes],
+    ) {
+        Some(text) => parse_blame_porcelain(&text),
+        None => std::collections::HashMap::new(),
+    }
+}
+
+pub(crate) fn build_blamed_findings(root: &Path) -> Option<Vec<BlamedFinding>> {
+    let scan_dir: PathBuf = if root.is_file() {
+        root.parent().map(Path::to_path_buf).unwrap_or_default()
+    } else {
+        root.to_path_buf()
+    };
+    let toplevel = run_git(&scan_dir, &["rev-parse", "--show-toplevel"])?;
+    let repo_raw = PathBuf::from(toplevel.trim());
+    let repo_root = std::fs::canonicalize(&repo_raw).unwrap_or(repo_raw);
+    let (_files, results) = scan_path_collect(root, false)?;
+
+    let mut out = Vec::new();
+    for r in &results {
+        let abs = std::fs::canonicalize(&r.path).unwrap_or_else(|_| r.path.clone());
+        let by_line = blame_for_file(&repo_root, &abs);
+        for f in &r.findings {
+            out.push(BlamedFinding {
+                file: r.display.clone(),
+                rule: f.rule.clone(),
+                severity: f.severity,
+                line: f.line,
+                column: f.column,
+                message: f.message.clone(),
+                evidence: f.evidence.clone(),
+                blame: by_line.get(&f.line).cloned(),
+            });
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn blamed_json_string(entries: &[BlamedFinding]) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!(
+        "  \"tool\": \"ghosttext\", \"version\": \"{VERSION}\", \"findings_count\": {},\n  \"findings\": [\n",
+        entries.len()
+    ));
+    let mut first = true;
+    for e in entries {
+        if !first {
+            out.push_str(",\n");
+        }
+        first = false;
+        let blame_json = match &e.blame {
+            Some(b) => format!(
+                "{{\"commit\": \"{}\", \"author\": \"{}\", \"email\": \"{}\", \"date\": \"{}\", \"summary\": \"{}\"}}",
+                json_escape(&b.commit),
+                json_escape(&b.author),
+                json_escape(&b.email),
+                json_escape(&b.date),
+                json_escape(&b.summary),
+            ),
+            None => "null".to_string(),
+        };
+        out.push_str(&format!(
+            "    {{\"rule\": \"{}\", \"severity\": \"{}\", \"file\": \"{}\", \"line\": {}, \"column\": {}, \"message\": \"{}\", \"evidence\": \"{}\", \"blame\": {}}}",
+            json_escape(&e.rule),
+            e.severity.as_str(),
+            json_escape(&e.file),
+            e.line,
+            e.column,
+            json_escape(&e.message),
+            json_escape(&e.evidence),
+            blame_json,
+        ));
+    }
+    if !first {
+        out.push('\n');
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+fn cmd_blame(args: &[String]) -> i32 {
+    let mut path = PathBuf::from(".");
+    let mut path_seen = false;
+    let mut json = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => json = true,
+            "--help" | "-h" => {
+                print_help();
+                return 0;
+            }
+            other if other.starts_with('-') => {
+                return fail_usage(&format!("unknown option {other:?}"));
+            }
+            other => {
+                if path_seen {
+                    return fail_usage("blame takes exactly one PATH argument");
+                }
+                path = PathBuf::from(other);
+                path_seen = true;
+            }
+        }
+    }
+
+    let Some(entries) = build_blamed_findings(&path) else {
+        eprintln!(
+            "ghosttext blame: not inside a git repository (or path does not exist): {}",
+            path.display()
+        );
+        return 2;
+    };
+
+    if json {
+        print!("{}", blamed_json_string(&entries));
+    } else if entries.is_empty() {
+        println!("No hidden text found — nothing to blame.");
+        return 0;
+    } else {
+        let color = use_color();
+        println!(
+            "{}",
+            colorize(&format!("GhostText blame — {}", path.display()), "1", color)
+        );
+        println!("Findings: {}\n", entries.len());
+        for e in &entries {
+            let sev = colorize(
+                &format!("[{}]", e.severity.as_str().to_uppercase()),
+                severity_color(e.severity),
+                color,
+            );
+            println!("{}:{}:{} {} {}", e.file, e.line, e.column, sev, e.rule);
+            match &e.blame {
+                Some(b) => {
+                    println!(
+                        "    introduced by {} <{}> on {} ({})",
+                        b.author, b.email, b.date, b.commit
+                    );
+                    if !b.summary.is_empty() {
+                        println!("    commit: {}", b.summary);
+                    }
+                }
+                None => println!("    not in HEAD (uncommitted or new file)"),
+            }
+            println!("    {}", e.message);
+            if !e.evidence.is_empty() {
+                for ev_line in e.evidence.lines() {
+                    println!("    evidence: {ev_line}");
+                }
+            }
+            println!();
+        }
+    }
+
+    if entries.iter().any(|e| e.severity >= Severity::Medium) {
+        1
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
 // demo — generated example, no fixtures needed
 
 fn encode_tags(s: &str) -> String {
@@ -843,4 +1153,50 @@ fn cmd_demo() -> i32 {
     println!("    ghosttext scan {} --json", dir.display());
     println!("\n(In CI, this scan would exit 1 — the demo itself exits 0.)");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_conversion_known_timestamps() {
+        assert_eq!(format_date(0), "1970-01-01");
+        assert_eq!(format_date(1_700_000_000), "2023-11-14");
+    }
+
+    #[test]
+    fn parses_blame_porcelain() {
+        let sample = "\
+0123456789abcdef0123456789abcdef01234567 1 3 1
+author Test Author
+author-mail <test@example.com>
+author-time 1700000000
+author-tz +0000
+committer Test Author
+committer-mail <test@example.com>
+committer-time 1700000000
+committer-tz +0000
+summary plant hidden payload
+filename README.md
+\tcontent with hidden text
+0123456789abcdef0123456789abcdef01234567 2 9
+author Second Author
+author-mail <second@example.com>
+author-time 1700000000
+summary second commit
+filename README.md
+\tsecond content
+";
+        let map = parse_blame_porcelain(sample);
+        let info = map.get(&3).expect("line 3 blame info");
+        assert_eq!(info.commit, "0123456");
+        assert_eq!(info.author, "Test Author");
+        assert_eq!(info.email, "test@example.com");
+        assert_eq!(info.date, "2023-11-14");
+        assert_eq!(info.summary, "plant hidden payload");
+        let info2 = map.get(&9).expect("line 9 blame info (3-field header)");
+        assert_eq!(info2.author, "Second Author");
+        assert_eq!(info2.summary, "second commit");
+    }
 }

@@ -9,7 +9,7 @@
 use crate::json::{self, Json};
 use crate::scanner;
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_PROTOCOL: &str = "2024-11-05";
 
@@ -261,6 +261,36 @@ fn tool_definitions() -> Vec<Json> {
                 ]),
             ),
         ]),
+        obj(vec![
+            ("name", s("blame_path")),
+            (
+                "description",
+                s(
+                    "Scan a path inside a git repository and attribute each hidden-text \
+                     finding to the commit that introduced its line (author, date, summary).",
+                ),
+            ),
+            (
+                "inputSchema",
+                obj(vec![
+                    ("type", s("object")),
+                    (
+                        "properties",
+                        obj(vec![(
+                            "path",
+                            obj(vec![
+                                ("type", s("string")),
+                                (
+                                    "description",
+                                    s("Path inside a git repository to scan and blame"),
+                                ),
+                            ]),
+                        )]),
+                    ),
+                    ("required", Json::Array(vec![s("path")])),
+                ]),
+            ),
+        ]),
     ]
 }
 
@@ -305,6 +335,7 @@ fn call_tool(params: Option<&Json>) -> Result<Json, (i64, String)> {
                 Vec::new()
             } else {
                 vec![crate::FileResult {
+                    path: PathBuf::new(),
                     display: "<text>".to_string(),
                     findings,
                 }]
@@ -342,6 +373,15 @@ fn call_tool(params: Option<&Json>) -> Result<Json, (i64, String)> {
                     Ok(tool_ok(payload_json))
                 }
                 Err(e) => Ok(tool_error(format!("cannot read {path}: {e}"))),
+            }
+        }
+        "blame_path" => {
+            let path = required_string(args, "path", "blame_path")?;
+            match crate::build_blamed_findings(Path::new(&path)) {
+                Some(entries) => Ok(tool_ok(crate::blamed_json_string(&entries))),
+                None => Ok(tool_error(format!(
+                    "not inside a git repository (or path does not exist): {path}"
+                ))),
             }
         }
         other => Err((-32602, format!("unknown tool: {other}"))),

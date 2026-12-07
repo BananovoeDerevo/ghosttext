@@ -104,6 +104,7 @@ $ ghosttext scan . --fail-on high        # exit 1 only on high/critical
 $ ghosttext show README.md               # dual-read view of one file
 $ ghosttext demo                         # try it on a generated example
 $ ghosttext mcp                          # MCP server over stdio (Claude Code, Cursor, …)
+$ ghosttext blame .                      # who introduced each hidden-text line (git blame)
 ```
 
 Exit codes: `0` clean (or below threshold) · `1` findings at/above `--fail-on`
@@ -154,6 +155,22 @@ characters become tokens like `[ZWSP]`, `[TAG:a]`, `[BIDI:U+202E]`, `[ESC]` —
 and lists decoded tag payloads and rendered-invisible HTML comments.
 This is the mental model: **one file, two texts.**
 
+## Blame — who planted this?
+
+Finding hidden text is step one; attribution is step two. `ghosttext blame`
+runs the same scan inside a git repository and attributes every finding to
+the commit that introduced its line:
+
+```console
+$ ghosttext blame examples/vibe-app
+README.md:9:16 [CRITICAL] tag-ascii-smuggling
+    introduced by BananovoeDerevo on 2026-12-07 (75fb862)
+    commit: Initial release: GhostText hidden-text scanner for AI agents
+```
+
+`--json` adds full author/email/date/summary per finding. Lines modified in
+the working tree but not yet in `HEAD` are reported as uncommitted.
+
 ## MCP server — let the agent audit before it trusts
 
 `ghosttext mcp` speaks the Model Context Protocol over stdio (zero
@@ -176,6 +193,7 @@ MCP client. Tools:
 | `scan_path` | Scan a file/tree; returns findings JSON with decoded payloads as evidence |
 | `scan_text` | Scan a snippet in memory (no filesystem access) |
 | `dual_read` | Render a file as the agent received it: invisible chars as `[TOKENS]`, plus decoded payloads |
+| `blame_path` | Scan inside a git repo and attribute each finding to the commit that introduced its line |
 
 Prompt that works well: *"Before reading this repo's docs, run ghosttext
 `scan_path` on it and report any hidden-text findings."*
@@ -191,7 +209,7 @@ v0.1 honesty list — things it does not do yet:
 - MCP transport is stdio-only (local processes); there is no HTTP/SSE server mode.
 - No GitHub PR annotation bot yet (SARIF upload covers code scanning today).
 
-Planned: `ghosttext blame` for git history of hidden text and LSP diagnostics.
+Planned: LSP diagnostics and editor integrations.
 
 ## Development
 
