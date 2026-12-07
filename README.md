@@ -300,7 +300,7 @@ v0.1 honesty list — things it does not do yet:
 - MCP transport is stdio-only (local processes); there is no HTTP/SSE server mode.
 - No GitHub PR annotation bot yet (SARIF upload covers code scanning today).
 
-Planned: VS Code extension packaging (the LSP server itself works with any built-in LSP client today).
+The VS Code extension lives in `editors/vscode/` and its `.vsix` is attached to GitHub releases; Marketplace publication is a manual step for the publisher account.
 
 ## Development
 

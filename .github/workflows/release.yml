@@ -42,3 +42,23 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+  vscode:
+    name: ghosttext-vscode (vsix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: Package VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npx vsce package
+      - name: Upload VSIX to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: editors/vscode/*.vsix
+          generate_release_notes: false

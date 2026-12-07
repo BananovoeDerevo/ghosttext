@@ -1,0 +1,50 @@
+{
+  "name": "ghosttext",
+  "displayName": "GhostText",
+  "description": "Diagnostics for hidden text and prompt-injection patterns that AI agents see but you don't.",
+  "version": "0.7.0",
+  "publisher": "BananovoeDerevo",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BananovoeDerevo/ghosttext.git"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "icon": "icon.png",
+  "contributes": {
+    "configuration": {
+      "title": "GhostText",
+      "properties": {
+        "ghosttext.path": {
+          "type": "string",
+          "default": "ghosttext",
+          "description": "Path to the ghosttext binary. Install it with: cargo install ghosttext"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.82.0",
+    "@types/node": "^20.0.0",
+    "@vscode/vsce": "^2.24.0",
+    "typescript": "^5.5.0"
+  }
+}

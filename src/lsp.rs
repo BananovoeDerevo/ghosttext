@@ -72,6 +72,10 @@ fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
 }
 
 fn validate(uri: &str, text: &str) -> Json {
+    // Mirrors the CLI's 5 MB file cap: never stall the editor on huge buffers.
+    if text.len() > 5 * 1024 * 1024 {
+        return obj(vec![("uri", s(uri)), ("diagnostics", Json::Array(vec![]))]);
+    }
     let ext = uri.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     let markup = crate::MARKUP_EXTS.contains(&ext.as_str());
     let mut findings = scanner::scan_text(text, markup);
