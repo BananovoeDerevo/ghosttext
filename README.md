@@ -10,6 +10,8 @@
 ![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![single binary](https://img.shields.io/badge/single%20static%20binary-yes-orange)
 
+![GhostText demo — scanning a seemingly innocent project and decoding four hidden instructions](demo.gif)
+
 ```console
 $ ghosttext scan examples/vibe-app
 GhostText scan — examples/vibe-app
