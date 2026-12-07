@@ -64,6 +64,13 @@ GhostText makes the invisible layer visible, with evidence you can inspect.
 One static binary, zero dependencies, no API keys, no LLM at runtime:
 
 ```console
+$ cargo install ghosttext
+$ ghosttext demo
+```
+
+Or build from source:
+
+```console
 $ git clone https://github.com/BananovoeDerevo/ghosttext
 $ cd ghosttext
 $ cargo build --release
