@@ -24,6 +24,7 @@
 - [Why this exists](#why-this-exists)
 - [Install](#install)
 - [Usage](#usage)
+- [Configuration](#configuration)
 - [What it detects](#what-it-detects)
 - [The dual-read view](#the-dual-read-view)
 - [Blame — who planted this?](#blame--who-planted-this)
@@ -149,6 +150,31 @@ job fails at your threshold:
 
 The action builds the binary from source at the ref you pin — no release
 assets required.
+
+## Configuration
+
+Drop a `ghosttext.toml` in your repository root (auto-discovered by walking
+up from the scan root to the `.git` boundary), or pass `--config <file>`:
+
+```toml
+fail-on = "high"
+history-commits = 200
+
+[[ignore]]
+path = "tests/**"
+rule = "terminal-escape"
+
+[[ignore]]
+path = "docs/**"
+evidence_contains = "[ZWSP]"
+```
+
+- `path` is a glob matched against scan-root-relative paths (a pattern
+  without `/` matches the basename)
+- `rule` is optional (omit to ignore all rules for a path);
+  `evidence_contains` optionally narrows by an evidence substring
+- Explicit CLI flags (`--fail-on`, `--max-commits`) override the config
+- Applies to `scan`, `blame`, `history`, and the MCP `scan_path` tool
 
 ## What it detects
 

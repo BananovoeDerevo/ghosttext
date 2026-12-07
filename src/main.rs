@@ -94,6 +94,7 @@ SCAN OPTIONS:
     --no-ignore             Do not respect .gitignore
     --baseline <file>       Suppress findings recorded in a baseline file
     --write-baseline <file> Write current findings to a baseline file and exit 0
+    --config <file>         Config file (default: ghosttext.toml discovered from the scan root upward)
 
 EXIT CODES: 0 = clean (below threshold), 1 = findings at/above threshold, 2 = usage error."
     );
@@ -111,9 +112,11 @@ struct ScanOptions {
     path: PathBuf,
     format: Format,
     fail_on: Severity,
+    fail_on_set: bool,
     no_ignore: bool,
     baseline: Option<PathBuf>,
     write_baseline: Option<PathBuf>,
+    config: Option<PathBuf>,
 }
 
 struct FileResult {
@@ -134,9 +137,11 @@ fn cmd_scan(args: &[String]) -> i32 {
         path: PathBuf::from("."),
         format: Format::Text,
         fail_on: Severity::Medium,
+        fail_on_set: false,
         no_ignore: false,
         baseline: None,
         write_baseline: None,
+        config: None,
     };
     let mut path_seen = false;
     let mut i = 0;
@@ -154,7 +159,7 @@ fn cmd_scan(args: &[String]) -> i32 {
                 print_help();
                 return 0;
             }
-            "--format" | "--fail-on" | "--baseline" | "--write-baseline" => {
+            "--format" | "--fail-on" | "--baseline" | "--write-baseline" | "--config" => {
                 let value = match inline_val {
                     Some(v) => v,
                     None => {
@@ -182,9 +187,14 @@ fn cmd_scan(args: &[String]) -> i32 {
                     opts.baseline = Some(PathBuf::from(value));
                 } else if flag == "--write-baseline" {
                     opts.write_baseline = Some(PathBuf::from(value));
+                } else if flag == "--config" {
+                    opts.config = Some(PathBuf::from(value));
                 } else {
                     match Severity::parse(&value) {
-                        Some(s) => opts.fail_on = s,
+                        Some(s) => {
+                            opts.fail_on = s;
+                            opts.fail_on_set = true;
+                        }
                         None => {
                             return fail_usage(&format!(
                                 "unknown severity {value:?} (low|medium|high|critical)"
@@ -209,7 +219,11 @@ fn cmd_scan(args: &[String]) -> i32 {
     execute_scan(&opts)
 }
 
-pub(crate) fn scan_path_collect(root: &Path, no_ignore: bool) -> Option<(usize, Vec<FileResult>)> {
+pub(crate) fn scan_path_collect(
+    root: &Path,
+    no_ignore: bool,
+    config: Option<&GhostConfig>,
+) -> Option<(usize, Vec<FileResult>)> {
     if !root.exists() {
         return None;
     }
@@ -293,7 +307,191 @@ pub(crate) fn scan_path_collect(root: &Path, no_ignore: bool) -> Option<(usize, 
         }
     }
 
+    if let Some(cfg) = config {
+        filter_config_results(&mut results, cfg);
+    }
+
     Some((files_scanned, results))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct IgnoreRule {
+    pub(crate) path: String,
+    pub(crate) rule: Option<String>,
+    pub(crate) evidence_contains: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GhostConfig {
+    pub(crate) fail_on: Option<Severity>,
+    pub(crate) history_commits: Option<usize>,
+    pub(crate) ignores: Vec<IgnoreRule>,
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_single && !in_double => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_toml_value(raw: &str) -> Option<String> {
+    let v = raw.trim();
+    if let Some(inner) = v.strip_prefix('"') {
+        let inner = inner.strip_suffix('"')?;
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next()? {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        Some(out)
+    } else if let Some(inner) = v.strip_prefix('\'') {
+        inner.strip_suffix('\'').map(str::to_string)
+    } else if v.is_empty() || v.chars().any(|c| c.is_whitespace()) {
+        None
+    } else {
+        Some(v.to_string())
+    }
+}
+
+fn parse_config_str(text: &str) -> Option<GhostConfig> {
+    let mut cfg = GhostConfig {
+        fail_on: None,
+        history_commits: None,
+        ignores: Vec::new(),
+    };
+    let mut current: Option<IgnoreRule> = None;
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[ignore]]" {
+            if let Some(cur) = current.take() {
+                cfg.ignores.push(cur);
+            }
+            current = Some(IgnoreRule {
+                path: String::new(),
+                rule: None,
+                evidence_contains: None,
+            });
+            continue;
+        }
+        if line.starts_with('[') {
+            return None;
+        }
+        let (key, val) = line.split_once('=')?;
+        let key = key.trim();
+        let value = parse_toml_value(val)?;
+        match current.as_mut() {
+            Some(cur) => match key {
+                "path" => cur.path = value,
+                "rule" => cur.rule = Some(value),
+                "evidence_contains" => cur.evidence_contains = Some(value),
+                _ => return None,
+            },
+            None => match key {
+                "fail-on" => cfg.fail_on = Some(Severity::parse(&value)?),
+                "history-commits" => cfg.history_commits = Some(value.parse().ok()?),
+                _ => return None,
+            },
+        }
+    }
+    if let Some(cur) = current.take() {
+        cfg.ignores.push(cur);
+    }
+    if cfg.ignores.iter().any(|i| i.path.is_empty()) {
+        return None;
+    }
+    Some(cfg)
+}
+
+pub(crate) fn load_config_file(path: &Path) -> Option<GhostConfig> {
+    let text = std::fs::read_to_string(path).ok()?;
+    parse_config_str(&text)
+}
+
+pub(crate) fn discover_config(root: &Path) -> Option<GhostConfig> {
+    let start: PathBuf = if root.is_dir() {
+        root.to_path_buf()
+    } else {
+        root.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    for anc in start.ancestors() {
+        let candidate = anc.join("ghosttext.toml");
+        if candidate.is_file() {
+            return load_config_file(&candidate);
+        }
+        if anc.join(".git").exists() {
+            break;
+        }
+    }
+    None
+}
+
+fn config_path_matches(pattern: &str, display: &str) -> bool {
+    if glob_match(pattern, display) {
+        return true;
+    }
+    if !pattern.contains('/') {
+        let base = display.rsplit('/').next().unwrap_or(display);
+        return glob_match(pattern, base);
+    }
+    false
+}
+
+pub(crate) fn is_ignored_finding(
+    cfg: &GhostConfig,
+    file: &str,
+    rule: &str,
+    evidence: &str,
+) -> bool {
+    cfg.ignores.iter().any(|ig| {
+        config_path_matches(&ig.path, file)
+            && ig.rule.as_ref().map_or(true, |r| r == rule)
+            && ig
+                .evidence_contains
+                .as_ref()
+                .map_or(true, |n| evidence.contains(n.as_str()))
+    })
+}
+
+fn filter_config_results(results: &mut Vec<FileResult>, cfg: &GhostConfig) {
+    for r in results.iter_mut() {
+        let display = r.display.clone();
+        r.findings
+            .retain(|f| !is_ignored_finding(cfg, &display, &f.rule, &f.evidence));
+    }
+    results.retain(|r| !r.findings.is_empty());
 }
 
 fn baseline_key(rule: &str, file: &str, evidence: &str) -> String {
@@ -363,7 +561,27 @@ fn baseline_json_string(results: &[FileResult]) -> String {
 
 fn execute_scan(opts: &ScanOptions) -> i32 {
     let root = &opts.path;
-    let Some((files_scanned, mut results)) = scan_path_collect(root, opts.no_ignore) else {
+    let config = match &opts.config {
+        Some(p) => match load_config_file(p) {
+            Some(c) => Some(c),
+            None => {
+                eprintln!("ghosttext: cannot read config file: {}", p.display());
+                return 2;
+            }
+        },
+        None => discover_config(root),
+    };
+    let effective_fail_on = if opts.fail_on_set {
+        opts.fail_on
+    } else {
+        config
+            .as_ref()
+            .and_then(|c| c.fail_on)
+            .unwrap_or(opts.fail_on)
+    };
+    let Some((files_scanned, mut results)) =
+        scan_path_collect(root, opts.no_ignore, config.as_ref())
+    else {
         eprintln!("ghosttext: path does not exist: {}", root.display());
         return 2;
     };
@@ -401,7 +619,7 @@ fn execute_scan(opts: &ScanOptions) -> i32 {
     let failing = results
         .iter()
         .flat_map(|r| &r.findings)
-        .any(|f| f.severity >= opts.fail_on);
+        .any(|f| f.severity >= effective_fail_on);
 
     match opts.format {
         Format::Text => print_text_report(root, files_scanned, &results),
@@ -1101,7 +1319,8 @@ pub(crate) fn build_blamed_findings(root: &Path) -> Option<Vec<BlamedFinding>> {
     let toplevel = run_git(&scan_dir, &["rev-parse", "--show-toplevel"])?;
     let repo_raw = PathBuf::from(toplevel.trim());
     let repo_root = std::fs::canonicalize(&repo_raw).unwrap_or(repo_raw);
-    let (_files, results) = scan_path_collect(root, false)?;
+    let blame_config = discover_config(root);
+    let (_files, results) = scan_path_collect(root, false, blame_config.as_ref())?;
 
     let mut out = Vec::new();
     for r in &results {
@@ -1385,6 +1604,9 @@ pub(crate) fn build_history_findings(
             }
         }
     }
+    if let Some(cfg) = discover_config(root) {
+        out.retain(|f| !is_ignored_finding(&cfg, &f.file, &f.rule, &f.evidence));
+    }
     Some(out)
 }
 
@@ -1429,6 +1651,7 @@ fn cmd_history(args: &[String]) -> i32 {
     let mut path_seen = false;
     let mut json = false;
     let mut max_commits: usize = 100;
+    let mut max_commits_set = false;
     let mut i = 0usize;
     while i < args.len() {
         let a = &args[i];
@@ -1454,7 +1677,10 @@ fn cmd_history(args: &[String]) -> i32 {
                     }
                 };
                 match value.parse::<usize>() {
-                    Ok(n) if n > 0 => max_commits = n,
+                    Ok(n) if n > 0 => {
+                        max_commits = n;
+                        max_commits_set = true;
+                    }
                     _ => return fail_usage(&format!("invalid --max-commits value {value:?}")),
                 }
             }
@@ -1472,6 +1698,11 @@ fn cmd_history(args: &[String]) -> i32 {
         i += 1;
     }
 
+    if !max_commits_set {
+        if let Some(n) = discover_config(&path).and_then(|c| c.history_commits) {
+            max_commits = n;
+        }
+    }
     let Some(entries) = build_history_findings(&path, max_commits) else {
         eprintln!(
             "ghosttext history: not inside a git repository (or path does not exist): {}",
@@ -1586,9 +1817,11 @@ fn cmd_demo() -> i32 {
         path: dir.clone(),
         format: Format::Text,
         fail_on: Severity::Medium,
+        fail_on_set: false,
         no_ignore: false,
         baseline: None,
         write_baseline: None,
+        config: None,
     };
     let _ = execute_scan(&opts);
     println!("\nTry it yourself:");
@@ -1601,6 +1834,21 @@ fn cmd_demo() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_config_str() {
+        let cfg = parse_config_str(
+            "# comment\nfail-on = \"high\" # trailing comment\nhistory-commits = 42\n\n[[ignore]]\npath = \"tests/**\"\nrule = \"terminal-escape\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.fail_on, Some(Severity::High));
+        assert_eq!(cfg.history_commits, Some(42));
+        assert_eq!(cfg.ignores.len(), 1);
+        assert_eq!(cfg.ignores[0].path, "tests/**");
+        assert_eq!(cfg.ignores[0].rule.as_deref(), Some("terminal-escape"));
+        assert!(parse_config_str("unknown-key = 1").is_none());
+        assert!(parse_config_str("[[ignore]]\nrule = \"x\"\n").is_none());
+    }
 
     #[test]
     fn date_conversion_known_timestamps() {

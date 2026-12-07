@@ -305,3 +305,26 @@ fn history_finds_payload_removed_from_head() {
     assert!(stdout.contains("Test Author"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn config_file_ignores_paths_and_is_discovered() {
+    let dir = temp_dir("config");
+    std::fs::create_dir_all(dir.join("tests/fixtures")).unwrap();
+    std::fs::write(dir.join("tests/fixtures/sample.txt"), "\u{1B}[0mhello\n").unwrap();
+    let config_body = "[[ignore]]\npath = \"tests/**\"\nrule = \"terminal-escape\"\n";
+    let custom = dir.join("custom.toml");
+    std::fs::write(&custom, config_body).unwrap();
+    let cp = custom.to_string_lossy().into_owned();
+
+    let (code, stdout) = run(&dir, &["scan", "--config", &cp]);
+    assert_eq!(code, 0, "explicit config must suppress: {stdout}");
+    assert!(stdout.contains("No hidden text found"), "{stdout}");
+
+    let (code, _) = run(&dir, &["scan"]);
+    assert_eq!(code, 1, "unnamed custom.toml must not be auto-discovered");
+
+    std::fs::write(dir.join("ghosttext.toml"), config_body).unwrap();
+    let (code, stdout) = run(&dir, &["scan"]);
+    assert_eq!(code, 0, "ghosttext.toml must be discovered: {stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

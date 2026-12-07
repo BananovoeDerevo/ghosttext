@@ -376,7 +376,8 @@ fn call_tool(params: Option<&Json>) -> Result<Json, (i64, String)> {
     match name.as_str() {
         "scan_path" => {
             let path = required_string(args, "path", "scan_path")?;
-            match crate::scan_path_collect(Path::new(&path), false) {
+            let cfg = crate::discover_config(Path::new(&path));
+            match crate::scan_path_collect(Path::new(&path), false, cfg.as_ref()) {
                 Some((files_scanned, mut results)) => {
                     if let Some(baseline) = args.get("baseline").and_then(|v| v.as_str()) {
                         match crate::load_baseline_keys(Path::new(baseline)) {
