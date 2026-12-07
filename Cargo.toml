@@ -1,6 +1,6 @@
 [package]
 name = "ghosttext"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.74"
 description = "Hidden-text scanner: invisible Unicode, ASCII smuggling & prompt injection for AI agents"
