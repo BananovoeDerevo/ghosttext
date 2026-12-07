@@ -6,8 +6,8 @@
 //! MCP stdio specification. Zero dependencies — parsing is hand-rolled in
 //! `json.rs`.
 
-use crate::json::{self, Json};
-use crate::scanner;
+use ghosttext::json::{self, Json};
+use ghosttext::scanner;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 

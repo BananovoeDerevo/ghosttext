@@ -1,7 +1,7 @@
-mod json;
 mod lsp;
 mod mcp;
-mod scanner;
+
+use ghosttext::{json, scanner};
 
 use scanner::{Finding, Severity};
 use std::io::IsTerminal;

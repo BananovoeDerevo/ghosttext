@@ -5,8 +5,8 @@
 //! diagnostics. Framing follows the base LSP protocol (Content-Length
 //! headers); payloads use the hand-rolled JSON parser in `json.rs`.
 
-use crate::json::{self, Json};
-use crate::scanner;
+use ghosttext::json::{self, Json};
+use ghosttext::scanner;
 use std::io::{BufRead, Write};
 
 fn s(v: &str) -> Json {

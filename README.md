@@ -14,6 +14,7 @@
 [![crates.io](https://img.shields.io/crates/v/ghosttext)](https://crates.io/crates/ghosttext)
 [![crates downloads](https://img.shields.io/crates/d/ghosttext)](https://crates.io/crates/ghosttext)
 [![GitHub stars](https://img.shields.io/github/stars/BananovoeDerevo/ghosttext?style=flat)](https://github.com/BananovoeDerevo/ghosttext/stargazers)
+[![docs.rs](https://img.shields.io/docsrs/ghosttext)](https://docs.rs/ghosttext)
 
 ![GhostText demo — scanning a seemingly innocent project and decoding four hidden instructions](https://github.com/BananovoeDerevo/ghosttext/raw/main/demo-v4.gif)
 
@@ -316,4 +317,4 @@ the evidence?*
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/BananovoeDerevo/ghosttext/blob/main/LICENSE).
