@@ -87,9 +87,11 @@ USAGE:
 SCAN OPTIONS:
     --json                  Machine-readable JSON report
     --sarif                 SARIF 2.1.0 report (GitHub code scanning)
-    --format <fmt>          text | json | sarif
+    --format <fmt>          text | json | sarif | reviewdog
     --fail-on <severity>    Exit 1 at this severity or above (low|medium|high|critical, default: medium)
     --no-ignore             Do not respect .gitignore
+    --baseline <file>       Suppress findings recorded in a baseline file
+    --write-baseline <file> Write current findings to a baseline file and exit 0
 
 EXIT CODES: 0 = clean (below threshold), 1 = findings at/above threshold, 2 = usage error."
     );
@@ -100,6 +102,7 @@ enum Format {
     Text,
     Json,
     Sarif,
+    Reviewdog,
 }
 
 struct ScanOptions {
@@ -107,6 +110,8 @@ struct ScanOptions {
     format: Format,
     fail_on: Severity,
     no_ignore: bool,
+    baseline: Option<PathBuf>,
+    write_baseline: Option<PathBuf>,
 }
 
 struct FileResult {
@@ -128,6 +133,8 @@ fn cmd_scan(args: &[String]) -> i32 {
         format: Format::Text,
         fail_on: Severity::Medium,
         no_ignore: false,
+        baseline: None,
+        write_baseline: None,
     };
     let mut path_seen = false;
     let mut i = 0;
@@ -145,7 +152,7 @@ fn cmd_scan(args: &[String]) -> i32 {
                 print_help();
                 return 0;
             }
-            "--format" | "--fail-on" => {
+            "--format" | "--fail-on" | "--baseline" | "--write-baseline" => {
                 let value = match inline_val {
                     Some(v) => v,
                     None => {
@@ -155,7 +162,7 @@ fn cmd_scan(args: &[String]) -> i32 {
                             None => {
                                 return fail_usage(&format!(
                                     "{flag} needs a value \
-                                    (text|json|sarif, or low|medium|high|critical)"
+                                    (expected value)"
                                 ));
                             }
                         }
@@ -166,8 +173,13 @@ fn cmd_scan(args: &[String]) -> i32 {
                         "text" => Format::Text,
                         "json" => Format::Json,
                         "sarif" => Format::Sarif,
+                        "reviewdog" => Format::Reviewdog,
                         other => return fail_usage(&format!("unknown format {other:?}")),
                     };
+                } else if flag == "--baseline" {
+                    opts.baseline = Some(PathBuf::from(value));
+                } else if flag == "--write-baseline" {
+                    opts.write_baseline = Some(PathBuf::from(value));
                 } else {
                     match Severity::parse(&value) {
                         Some(s) => opts.fail_on = s,
@@ -282,12 +294,106 @@ pub(crate) fn scan_path_collect(root: &Path, no_ignore: bool) -> Option<(usize, 
     Some((files_scanned, results))
 }
 
+fn baseline_key(rule: &str, file: &str, evidence: &str) -> String {
+    let first = evidence.lines().next().unwrap_or("").trim();
+    format!("{rule}\u{1F}{file}\u{1F}{first}")
+}
+
+pub(crate) fn load_baseline_keys(path: &Path) -> Option<std::collections::HashSet<String>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value = json::parse(&text).ok()?;
+    let json::Json::Array(entries) = value.get("entries")? else {
+        return None;
+    };
+    let mut keys = std::collections::HashSet::new();
+    for entry in entries {
+        let (Some(rule), Some(file), Some(evidence)) = (
+            entry.get("rule").and_then(|v| v.as_str()),
+            entry.get("file").and_then(|v| v.as_str()),
+            entry.get("evidence").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
+        keys.insert(baseline_key(rule, file, evidence));
+    }
+    Some(keys)
+}
+
+pub(crate) fn filter_baseline(
+    results: &mut Vec<FileResult>,
+    keys: &std::collections::HashSet<String>,
+) {
+    for r in results.iter_mut() {
+        r.findings
+            .retain(|f| !keys.contains(&baseline_key(&f.rule, &r.display, &f.evidence)));
+    }
+    results.retain(|r| !r.findings.is_empty());
+}
+
+fn baseline_json_string(results: &[FileResult]) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!(
+        "  \"tool\": \"ghosttext\", \"version\": \"{VERSION}\",\n  \"entries\": [\n"
+    ));
+    let mut first = true;
+    for r in results {
+        for f in &r.findings {
+            if !first {
+                out.push_str(",\n");
+            }
+            first = false;
+            let ev_first = f.evidence.lines().next().unwrap_or("").trim();
+            out.push_str(&format!(
+                "    {{\"rule\": \"{}\", \"file\": \"{}\", \"evidence\": \"{}\"}}",
+                json_escape(&f.rule),
+                json_escape(&r.display),
+                json_escape(ev_first),
+            ));
+        }
+    }
+    if !first {
+        out.push('\n');
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
 fn execute_scan(opts: &ScanOptions) -> i32 {
     let root = &opts.path;
-    let Some((files_scanned, results)) = scan_path_collect(root, opts.no_ignore) else {
+    let Some((files_scanned, mut results)) = scan_path_collect(root, opts.no_ignore) else {
         eprintln!("ghosttext: path does not exist: {}", root.display());
         return 2;
     };
+
+    if let Some(baseline_path) = &opts.baseline {
+        match load_baseline_keys(baseline_path) {
+            Some(keys) => filter_baseline(&mut results, &keys),
+            None => {
+                eprintln!(
+                    "ghosttext: cannot read baseline file: {}",
+                    baseline_path.display()
+                );
+                return 2;
+            }
+        }
+    }
+
+    if let Some(write_path) = &opts.write_baseline {
+        let count: usize = results.iter().map(|r| r.findings.len()).sum();
+        if let Err(e) = std::fs::write(write_path, baseline_json_string(&results)) {
+            eprintln!(
+                "ghosttext: cannot write baseline {}: {e}",
+                write_path.display()
+            );
+            return 2;
+        }
+        eprintln!(
+            "ghosttext: wrote {count} baseline entries to {}",
+            write_path.display()
+        );
+        return 0;
+    }
 
     let total: usize = results.iter().map(|r| r.findings.len()).sum();
     let failing = results
@@ -299,6 +405,7 @@ fn execute_scan(opts: &ScanOptions) -> i32 {
         Format::Text => print_text_report(root, files_scanned, &results),
         Format::Json => print_json_report(files_scanned, &results),
         Format::Sarif => print_sarif_report(&results),
+        Format::Reviewdog => print_reviewdog_report(&results),
     }
 
     if total == 0 {
@@ -643,6 +750,38 @@ pub(crate) fn findings_json_string(files_scanned: usize, results: &[FileResult])
 
 fn print_json_report(files_scanned: usize, results: &[FileResult]) {
     print!("{}", findings_json_string(files_scanned, results));
+}
+
+fn print_reviewdog_report(results: &[FileResult]) {
+    for r in results {
+        for f in &r.findings {
+            let level = match f.severity {
+                Severity::Critical | Severity::High => "error",
+                Severity::Medium => "warning",
+                Severity::Low => "info",
+            };
+            let ev_first = f
+                .evidence
+                .lines()
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if ev_first.is_empty() {
+                println!(
+                    "{}:{}:{}: {}: [{}] {}",
+                    r.display, f.line, f.column, level, f.rule, f.message
+                );
+            } else {
+                let shown: String = ev_first.chars().take(160).collect();
+                println!(
+                    "{}:{}:{}: {}: [{}] {} | evidence: {}",
+                    r.display, f.line, f.column, level, f.rule, f.message, shown
+                );
+            }
+        }
+    }
 }
 
 fn rule_description(rule: &str) -> &'static str {
@@ -1165,6 +1304,8 @@ fn cmd_demo() -> i32 {
         format: Format::Text,
         fail_on: Severity::Medium,
         no_ignore: false,
+        baseline: None,
+        write_baseline: None,
     };
     let _ = execute_scan(&opts);
     println!("\nTry it yourself:");

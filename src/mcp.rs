@@ -182,13 +182,27 @@ fn tool_definitions() -> Vec<Json> {
                     ("type", s("object")),
                     (
                         "properties",
-                        obj(vec![(
-                            "path",
-                            obj(vec![
-                                ("type", s("string")),
-                                ("description", s("File or directory path to scan")),
-                            ]),
-                        )]),
+                        obj(vec![
+                            (
+                                "path",
+                                obj(vec![
+                                    ("type", s("string")),
+                                    ("description", s("File or directory path to scan")),
+                                ]),
+                            ),
+                            (
+                                "baseline",
+                                obj(vec![
+                                    ("type", s("string")),
+                                    (
+                                        "description",
+                                        s(
+                                            "Optional baseline file: findings recorded in it are suppressed",
+                                        ),
+                                    ),
+                                ]),
+                            ),
+                        ]),
                     ),
                     ("required", Json::Array(vec![s("path")])),
                 ]),
@@ -320,10 +334,22 @@ fn call_tool(params: Option<&Json>) -> Result<Json, (i64, String)> {
         "scan_path" => {
             let path = required_string(args, "path", "scan_path")?;
             match crate::scan_path_collect(Path::new(&path), false) {
-                Some((files_scanned, results)) => Ok(tool_ok(crate::findings_json_string(
-                    files_scanned,
-                    &results,
-                ))),
+                Some((files_scanned, mut results)) => {
+                    if let Some(baseline) = args.get("baseline").and_then(|v| v.as_str()) {
+                        match crate::load_baseline_keys(Path::new(baseline)) {
+                            Some(keys) => crate::filter_baseline(&mut results, &keys),
+                            None => {
+                                return Ok(tool_error(format!(
+                                    "cannot read baseline file: {baseline}"
+                                )))
+                            }
+                        }
+                    }
+                    Ok(tool_ok(crate::findings_json_string(
+                        files_scanned,
+                        &results,
+                    )))
+                }
                 None => Ok(tool_error(format!("path does not exist: {path}"))),
             }
         }

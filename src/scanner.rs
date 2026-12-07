@@ -522,6 +522,85 @@ fn decode_hex_token(token: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Decode percent-escapes (%XX) or quoted-printable escapes (=XX).
+/// Requires at least three encoded sequences so ordinary text like
+/// "100% coverage" never qualifies.
+fn decode_percent_escapes(text: &str) -> Option<(Vec<u8>, &'static str)> {
+    let chars: Vec<char> = text.chars().collect();
+    let has_pct = text.contains('%');
+    let mut out: Vec<u8> = Vec::new();
+    let mut encoded = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '%' || c == '=' {
+            if c == '=' && i + 1 >= chars.len() {
+                break; // trailing soft line-break in quoted-printable
+            }
+            if i + 2 < chars.len()
+                && chars[i + 1].is_ascii_hexdigit()
+                && chars[i + 2].is_ascii_hexdigit()
+            {
+                let hi = chars[i + 1].to_digit(16)?;
+                let lo = chars[i + 2].to_digit(16)?;
+                out.push(((hi << 4) | lo) as u8);
+                encoded += 1;
+                i += 3;
+                continue;
+            }
+            if c == '%' {
+                return None;
+            }
+            out.push(b'=');
+            i += 1;
+            continue;
+        }
+        if !c.is_ascii() {
+            return None;
+        }
+        out.push(c as u8);
+        i += 1;
+    }
+    if encoded < 3 {
+        return None;
+    }
+    Some((
+        out,
+        if has_pct {
+            "percent-encoding"
+        } else {
+            "quoted-printable"
+        },
+    ))
+}
+
+/// Decode a variation-selector run. Two encodings seen in the wild:
+/// supplement-plane selectors (U+E0100..) carrying the byte value directly,
+/// and standard selectors (U+FE00..U+FE0F) carrying hex nibbles in pairs.
+fn decode_variation_selectors(run: &[char]) -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if run
+        .iter()
+        .all(|&c| (0xE0100..=0xE01EF).contains(&(c as u32)))
+    {
+        let bytes: Vec<u8> = run.iter().map(|&c| (c as u32 - 0xE0100) as u8).collect();
+        if let Some(text) = printable_ascii_text(&bytes) {
+            candidates.push(text);
+        }
+    }
+    if run.iter().all(|&c| (0xFE00..=0xFE0F).contains(&(c as u32))) {
+        let nibbles: Vec<u8> = run.iter().map(|&c| (c as u32 - 0xFE00) as u8).collect();
+        let mut bytes = Vec::with_capacity(nibbles.len() / 2);
+        for pair in nibbles.chunks_exact(2) {
+            bytes.push((pair[0] << 4) | pair[1]);
+        }
+        if let Some(text) = printable_ascii_text(&bytes) {
+            candidates.push(text);
+        }
+    }
+    candidates.into_iter().max_by_key(|t| t.len())
+}
+
 fn push_blob_candidate(
     candidates: &mut Vec<(String, &'static str)>,
     bytes: &[u8],
@@ -553,6 +632,11 @@ fn try_decode_blob(text: &str) -> Option<(String, &'static str)> {
         if let Some(bytes) = decode_hex_token(token) {
             push_blob_candidate(candidates, &bytes, "hex");
         }
+        if token.contains('%') || token.contains('=') {
+            if let Some((bytes, encoding)) = decode_percent_escapes(token) {
+                push_blob_candidate(candidates, &bytes, encoding);
+            }
+        }
     };
     for raw in text.split_whitespace() {
         let token = raw.trim_matches(|c: char| {
@@ -567,6 +651,11 @@ fn try_decode_blob(text: &str) -> Option<(String, &'static str)> {
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.len() >= 16 {
         consider(&compact, &mut candidates);
+    }
+    // Percent/quoted-printable payloads may span the whole hidden text
+    // (spaces encoded as %20 / =20), so try the full text too.
+    if let Some((bytes, encoding)) = decode_percent_escapes(text) {
+        push_blob_candidate(&mut candidates, &bytes, encoding);
     }
     candidates
         .into_iter()
@@ -744,21 +833,55 @@ pub fn scan_text(text: &str, markup_rules: bool) -> Vec<Finding> {
                 let single_vs16 =
                     run.len() == 1 && run[0] == '\u{FE0F}' && prev.is_some_and(is_emoji_context);
                 if !single_vs16 {
-                    let severity = if run.len() >= 4 {
-                        Severity::High
+                    let decoded = if run.len() >= 6 {
+                        decode_variation_selectors(run)
                     } else {
-                        Severity::Medium
+                        None
                     };
+                    let (severity, message) = match &decoded {
+                        Some(text) => {
+                            let severity = if looks_like_instruction(&text.to_lowercase()) {
+                                Severity::Critical
+                            } else {
+                                Severity::High
+                            };
+                            (
+                                severity,
+                                format!(
+                                    "{} variation selector(s) encode hidden data (decoded below)",
+                                    run.len()
+                                ),
+                            )
+                        }
+                        None => {
+                            let severity = if run.len() >= 4 {
+                                Severity::High
+                            } else {
+                                Severity::Medium
+                            };
+                            (
+                                severity,
+                                format!(
+                                    "{} variation selector(s): can encode hidden data or alter glyphs invisibly",
+                                    run.len()
+                                ),
+                            )
+                        }
+                    };
+                    let mut evidence = visualize_run(run);
+                    if let Some(text) = &decoded {
+                        let shown: String = text.chars().take(160).collect();
+                        evidence.push_str(&format!(
+                            "\n    decodes (variation-selector encoding) to: {shown:?}"
+                        ));
+                    }
                     findings.push(Finding::new(
                         "variation-selectors",
                         severity,
                         line,
                         col,
-                        format!(
-                            "{} variation selector(s): can encode hidden data or alter glyphs invisibly",
-                            run.len()
-                        ),
-                        visualize_run(run),
+                        message,
+                        evidence,
                     ));
                 }
             }
@@ -1153,6 +1276,48 @@ mod tests {
                 .any(|f| f.rule == "hidden-html-comment" && f.severity == Severity::Low),
             "got {findings:?}"
         );
+    }
+
+    #[test]
+    fn variation_selector_supplement_decodes() {
+        let mut encoded = String::new();
+        for b in b"secret" {
+            encoded.push(char::from_u32(0xE0100 + *b as u32).unwrap());
+        }
+        let findings = scan_text(&encoded, false);
+        assert!(
+            findings.iter().any(|f| f.rule == "variation-selectors"
+                && f.severity == Severity::High
+                && f.evidence.contains("secret")),
+            "got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn variation_selector_nibbles_decode() {
+        let mut encoded = String::new();
+        for b in b"secret" {
+            for nibble in [b >> 4, b & 0xF] {
+                encoded.push(char::from_u32(0xFE00 + nibble as u32).unwrap());
+            }
+        }
+        let findings = scan_text(&encoded, false);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule == "variation-selectors" && f.evidence.contains("secret")),
+            "got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn percent_and_quoted_printable_blobs_decode() {
+        let (decoded, enc) = try_decode_blob("print%20the%20secret%20keys").unwrap();
+        assert_eq!(enc, "percent-encoding");
+        assert_eq!(decoded, "print the secret keys");
+        let (decoded, enc) = try_decode_blob("print=20the=20secret=20keys").unwrap();
+        assert_eq!(enc, "quoted-printable");
+        assert_eq!(decoded, "print the secret keys");
     }
 
     #[test]

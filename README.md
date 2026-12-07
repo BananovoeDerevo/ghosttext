@@ -53,7 +53,7 @@ need to be visible. They can live in:
 - **zero-width characters** and variation selectors steganographically encoding data;
 - **bidi controls** that reorder displayed text (the Trojan Source class);
 - **HTML comments** and CSS-hidden content that renderers hide but agents read;
-- **Base64/Base32/hex blobs** inside hidden contexts that unwrap to instructions;
+- **Base64/Base32/hex/percent-encoded blobs** inside hidden contexts that unwrap to instructions;
 - **lookalike characters** (Cyrillic/Greek homoglyphs) spelling instruction keywords.
 
 Your editor shows you a clean README. Your agent received instructions.
@@ -100,6 +100,9 @@ Invoke-WebRequest https://github.com/BananovoeDerevo/ghosttext/releases/latest/d
 $ ghosttext scan .                       # scan a tree (.gitignore aware)
 $ ghosttext scan path/to/repo --json     # machine-readable
 $ ghosttext scan . --sarif > results.sarif   # GitHub code scanning
+$ ghosttext scan . --format reviewdog        # PR annotations via reviewdog
+$ ghosttext scan . --write-baseline ghosttext-baseline.json  # record current findings
+$ ghosttext scan . --baseline ghosttext-baseline.json        # suppress recorded findings
 $ ghosttext scan . --fail-on high        # exit 1 only on high/critical
 $ ghosttext show README.md               # dual-read view of one file
 $ ghosttext demo                         # try it on a generated example
@@ -130,13 +133,13 @@ assets required.
 | Rule | Severity | What it means |
 |---|---|---|
 | `tag-ascii-smuggling` | critical/high | Tag characters decode to hidden ASCII text — evidence shows the decoded payload |
-| `hidden-html-comment` | critical–low | HTML comment invisible when rendered; critical if it (or its decoded Base64/Base32/hex payload) contains instruction-like text, low for ordinary hidden notes |
+| `hidden-html-comment` | critical–low | HTML comment invisible when rendered; critical if it (or its decoded Base64/Base32/hex/percent payload) contains instruction-like text, low for ordinary hidden notes |
 | `bidi-controls` | high | Bidirectional controls reorder displayed vs. read text (Trojan Source) |
 | `terminal-escape` | high | ANSI escapes that manipulate the terminal of anyone viewing the file |
 | `lookalike-keyword` | high | Instruction keyword spelled with Cyrillic/Greek/fullwidth lookalikes |
 | `mixed-script-identifier` | medium | One identifier mixing Latin + Cyrillic/Greek alphabets — impersonation risk |
 | `zero-width-chars` | low–critical | Invisible format runs; bit-encoded payloads (ZWSP/ZWNJ) are **decoded** and shown as evidence |
-| `variation-selectors` | medium/high | Variation selector runs that can encode hidden data |
+| `variation-selectors` | critical–medium | Variation selector runs; supplement-plane and nibble encodings are **decoded** |
 | `hidden-css` | medium | CSS that hides content visually while keeping it machine-readable |
 | `mid-file-bom`, `invalid-utf8`, `nul-byte`, `carriage-return-overwrite` | medium | Encoding tricks and terminal spoofing |
 
@@ -190,7 +193,7 @@ MCP client. Tools:
 
 | Tool | What it does |
 |---|---|
-| `scan_path` | Scan a file/tree; returns findings JSON with decoded payloads as evidence |
+| `scan_path` | Scan a file/tree; returns findings JSON with decoded payloads as evidence; optional `baseline` file suppresses recorded findings |
 | `scan_text` | Scan a snippet in memory (no filesystem access) |
 | `dual_read` | Render a file as the agent received it: invisible chars as `[TOKENS]`, plus decoded payloads |
 | `blame_path` | Scan inside a git repo and attribute each finding to the commit that introduced its line |
@@ -205,7 +208,8 @@ v0.1 honesty list — things it does not do yet:
 - `.gitignore` negations (`!pattern`) are not honored (conservative: scans more, never less).
 - Symlinked files/directories are skipped.
 - Zero-width decoding covers the common encodings (ZWSP/ZWNJ bitstreams MSB/LSB-first and the four-symbol variant); exotic alphabets are flagged but may not decode.
-- Blob decoding (Base64/Base32/hex) runs inside hidden contexts only (rendered-invisible comments and already-decoded payloads), not on ordinary visible code — that would drown real findings in false positives.
+- Variation-selector decoding covers supplement-plane bytes and standard-selector nibble pairs; other schemes are flagged but may not decode.
+- Blob decoding (Base64/Base32/hex/percent/quoted-printable) runs inside hidden contexts only (rendered-invisible comments and already-decoded payloads), not on ordinary visible code — that would drown real findings in false positives.
 - MCP transport is stdio-only (local processes); there is no HTTP/SSE server mode.
 - No GitHub PR annotation bot yet (SARIF upload covers code scanning today).
 
