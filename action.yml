@@ -1,0 +1,65 @@
+name: "GhostText"
+description: "Scan for hidden text and prompt-injection patterns that AI agents see but humans don't"
+author: "GhostText contributors"
+
+inputs:
+  path:
+    description: "File or directory to scan"
+    required: false
+    default: "."
+  fail-on:
+    description: "Fail the job at this severity or above (low|medium|high|critical)"
+    required: false
+    default: "medium"
+  upload-sarif:
+    description: "Upload findings to GitHub code scanning alerts"
+    required: false
+    default: "true"
+
+outputs:
+  sarif-file:
+    description: "Path to the generated SARIF report"
+    value: ${{ steps.scan.outputs.sarif_file }}
+  exit-code:
+    description: "ghosttext scan exit code (1 means findings at/above fail-on)"
+    value: ${{ steps.scan.outputs.exit_code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Build ghosttext from this action's source
+      shell: bash
+      run: cargo install --path "${{ github.action_path }}" --locked
+
+    - name: Scan for hidden agent instructions
+      id: scan
+      shell: bash
+      continue-on-error: true
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        SARIF_FILE="$RUNNER_TEMP/ghosttext.sarif"
+        ghosttext scan "$SCAN_PATH" --fail-on "$FAIL_ON" --sarif > "$SARIF_FILE"
+        echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+        echo "sarif_file=$SARIF_FILE" >> "$GITHUB_OUTPUT"
+
+    - name: Upload SARIF to code scanning
+      if: ${{ inputs.upload-sarif == 'true' && steps.scan.outputs.sarif_file != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif_file }}
+
+    - name: Fail if findings meet the threshold
+      if: ${{ steps.scan.outputs.exit_code == '1' }}
+      shell: bash
+      run: |
+        echo "GhostText found hidden text at/above threshold — see code scanning alerts and the job log."
+        exit 1
+
+branding:
+  icon: "eye-off"
+  color: "purple"
